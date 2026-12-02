@@ -369,6 +369,11 @@ def test_main_refresh_requires_publication_credentials_before_measurement(availa
     finish = [mapping(step) for step in sequence(jobs["refresh-finish"]["steps"])]
     checkout = next(step for step in finish if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert mapping(checkout["with"])["token"] == "${{ inputs.pull-request == '' && secrets.BENCHMARK_PUBLISH_TOKEN || github.token }}"
+    commit = next(step for step in finish if step.get("id") == "commit")
+    assert mapping(commit["env"])["GH_TOKEN"] == "${{ github.token }}"
+    assert mapping(commit["env"])["BENCHMARK_PUBLISH_TOKEN"] == (
+        "${{ inputs.pull-request == '' && secrets.BENCHMARK_PUBLISH_TOKEN || '' }}"
+    )
 
 
 def test_setup_receives_workflow_resolved_cache_policy() -> None:

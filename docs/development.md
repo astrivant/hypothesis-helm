@@ -257,8 +257,10 @@ Protected `main` requires the repository secret `BENCHMARK_PUBLISH_TOKEN`: a ded
 write permission, owned by an administrator or another actor allowed to bypass the branch's required reviews and checks.
 The existing protection excludes administrators; ordinary `GITHUB_TOKEN` write permission does not grant that bypass.
 Configure the secret with `gh secret set BENCHMARK_PUBLISH_TOKEN --repo astrivant/hypothesis-helm`.
-The workflow checks that the secret exists before starting measurements and uses it only for the final main publication
-checkout. Its push starts normal CI. PR publication continues to use `GITHUB_TOKEN` and explicitly dispatches CI.
+The workflow checks that the secret exists before starting measurements and uses it for the final main publication
+checkout and reference update. `GITHUB_TOKEN` creates the verified bot commit; the dedicated credential advances the
+protected reference and starts normal CI. PR publication uses `GITHUB_TOKEN` for both commit creation and reference updates,
+then explicitly dispatches CI.
 No branch protection settings are changed by the workflow.
 
 Just before merging, start the benchmark run on your PR's current head branch:

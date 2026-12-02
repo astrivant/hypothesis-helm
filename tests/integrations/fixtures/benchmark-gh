@@ -1,32 +1,156 @@
 #!/usr/bin/env python3
 """
-Provide deterministic synthetic GitHub responses for benchmark publication tests.
+Model GitHub publication responses over an isolated real Git object database.
 
-Set BENCHMARK_GH_DEBUG=1 to enable debug diagnostics on stderr.
+Verification flags are synthetic provider responses. Set BENCHMARK_GH_DEBUG=1
+for bounded request diagnostics; payloads and credentials stay out of logs.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 
-def main() -> int:
+def text(value: object) -> str:
     """
-    Return fixture PR metadata and accept synthetic status or workflow requests.
+    Require a string field from the synthetic wire contract.
+
+    Args:
+        value (object): Decoded request field.
 
     Returns:
-        int: Zero for supported fixture requests; two for an unexpected request.
+        str: Validated string.
     """
-    level = logging.DEBUG if os.environ.get("BENCHMARK_GH_DEBUG") == "1" else logging.INFO
+    assert isinstance(value, str)
+    return value
+
+
+def mapping(value: object) -> dict[str, object]:
+    """
+    Require a JSON object with string keys.
+
+    Args:
+        value (object): Decoded request object.
+
+    Returns:
+        dict[str, object]: Independently copied field mapping.
+    """
+    assert isinstance(value, dict) and all(isinstance(key, str) for key in value)
+    return {str(key): value for key, value in value.items()}
+
+
+def git(environment: dict[str, str], *arguments: str, content: bytes | None = None) -> str:
+    """
+    Operate only on the fixture's bare Git database and private index.
+
+    Args:
+        environment (dict[str, str]): Synthetic request environment.
+        *arguments (str): Native Git arguments.
+        content (bytes | None): Optional command input.
+
+    Returns:
+        str: Stripped Git response.
+    """
+    child = {**environment, "GIT_INDEX_FILE": str(Path(environment["BENCHMARK_GH_REMOTE"]) / "api-index")}
+    result = subprocess.run(
+        ["git", "--git-dir", environment["BENCHMARK_GH_REMOTE"], *arguments],
+        input=content,
+        env=child,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout.decode().strip()
+
+
+def git_api(arguments: list[str], environment: dict[str, str]) -> int:
+    """
+    Apply documented Git API request shapes to real synthetic Git objects.
+
+    Args:
+        arguments (list[str]): Native gh API arguments.
+        environment (dict[str, str]): Synthetic provider controls.
+
+    Returns:
+        int: Zero on success; one models a lost write acknowledgement.
+    """
+    endpoint = next(argument for argument in arguments if "/git/" in argument)
+    route = endpoint.split("/git/", 1)[1]
+    method = arguments[arguments.index("--method") + 1]
+    payload = mapping(json.load(sys.stdin)) if "--input" in arguments else {}
+    with Path(environment["BENCHMARK_GH_CALLS"]).open("a") as stream:
+        stream.write(json.dumps({"route": route, "method": method, "fields": sorted(payload)}) + "\n")
+    if route.startswith(("ref/heads/", "refs/heads/")):
+        assert (method == "GET" and route.startswith("ref/heads/")) or (method == "PATCH" and route.startswith("refs/heads/"))
+        ref = "refs/heads/" + route.split("/heads/", 1)[1]
+        if method == "PATCH":
+            assert payload["force"] is False
+            current = git(environment, "rev-parse", ref)
+            target = text(payload["sha"])
+            git(environment, "merge-base", "--is-ancestor", current, target)
+            git(environment, "update-ref", ref, target, current)
+            if environment.get("BENCHMARK_GH_LOST_ACK") == "1":
+                return 1
+        response: dict[str, object] = {"object": {"sha": git(environment, "rev-parse", ref)}}
+    elif route == "blobs":
+        assert payload["encoding"] == "base64"
+        response = {"sha": git(environment, "hash-object", "-w", "--stdin", content=base64.b64decode(text(payload["content"])))}
+    elif route == "trees":
+        git(environment, "read-tree", text(payload["base_tree"]))
+        entries = payload["tree"]
+        assert isinstance(entries, list)
+        for value in entries:
+            entry = mapping(value)
+            if entry["sha"] is None:
+                git(environment, "update-index", "--index-info", content=f"0 {'0' * 40}\t{text(entry['path'])}\n".encode())
+            else:
+                git(environment, "update-index", "--add", "--cacheinfo", text(entry["mode"]), text(entry["sha"]), text(entry["path"]))
+        response = {"sha": git(environment, "write-tree")}
+    elif route == "commits":
+        assert set(payload) == {"tree", "parents", "message"}
+        parents = payload["parents"]
+        assert isinstance(parents, list) and len(parents) == 1
+        parent = text(parents[0])
+        commit = git(environment, "commit-tree", text(payload["tree"]), "-p", parent, content=text(payload["message"]).encode())
+        verified = environment.get("BENCHMARK_GH_UNVERIFIED") != "1"
+        response = {
+            "sha": commit,
+            "tree": {"sha": payload["tree"]},
+            "parents": [{"sha": parent}],
+            "verification": {"verified": verified, "reason": "valid" if verified else "unsigned"},
+        }
+    elif route.startswith("commits/"):
+        commit = route.split("/", 1)[1]
+        response = {"sha": commit, "tree": {"sha": git(environment, "rev-parse", f"{commit}^{{tree}}")}}
+    else:
+        raise ValueError("Unexpected synthetic Git route")
+    print(json.dumps(response))
+    return 0
+
+
+def main() -> int:
+    """
+    Return fixture metadata and accept modeled API, status and workflow requests.
+
+    Returns:
+        int: Zero for supported requests; two for an unexpected request.
+    """
+    environment = dict(os.environ)
+    level = logging.DEBUG if environment.get("BENCHMARK_GH_DEBUG") == "1" else logging.INFO
     logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
     arguments = sys.argv[1:]
     logging.info("Handling a synthetic GitHub request")
     if arguments[:1] == ["api"] and any("/pulls/" in item for item in arguments):
-        sys.stdout.write(Path(os.environ["BENCHMARK_GH_METADATA"]).read_text())
+        sys.stdout.write(Path(environment["BENCHMARK_GH_METADATA"]).read_text())
         return 0
+    if arguments[:1] == ["api"] and any("/git/" in item for item in arguments):
+        return git_api(arguments, environment)
     if arguments[:1] == ["api"] and any("/statuses/" in item for item in arguments):
         return 0
     if arguments[:2] == ["workflow", "run"]:

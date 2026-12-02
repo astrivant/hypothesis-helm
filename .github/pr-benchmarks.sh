@@ -81,7 +81,7 @@ retain_artifacts() {
 # Commit final publications without uploading raw data or overwriting newer work.
 # -> ret::void
 commit_graphs() {
-    local paths path attribute message graph_commit target_sha publication_sha attempt remote_head diff_status
+    local paths path attribute message graph_commit target_sha publication_sha attempt remote_head diff_status publication_status
     local publication_dir=''
     local -a publication_paths
 
@@ -170,7 +170,9 @@ commit_graphs() {
         git -C "$publication_dir" commit -m "$message"
         publication_sha=$(git -C "$publication_dir" rev-parse HEAD)
         validate_request publish
-        if git -C "$publication_dir" push origin "HEAD:refs/heads/$BENCHMARK_BRANCH"; then
+        if publication_sha="$(hypothesis-helm-benchmark-publish --checkout "$publication_dir" \
+            --repository "$GITHUB_REPOSITORY" --branch "$BENCHMARK_BRANCH" \
+            --parent "$target_sha" --commit "$publication_sha")"; then
             cleanup_publication
             printf 'sha=%s\npublication=branch\n' "$publication_sha" >>"$GITHUB_OUTPUT"
             if [[ -n "$PR_NUMBER" ]]; then
@@ -178,6 +180,11 @@ commit_graphs() {
             fi
             echo "INFO: Published benchmark graphs measured at $GITHUB_SHA."
             return
+        else
+            publication_status=$?
+            if [[ "$publication_status" != 75 ]]; then
+                return "$publication_status"
+            fi
         fi
         cleanup_publication
         remote_head=$(git ls-remote --exit-code origin "refs/heads/$BENCHMARK_BRANCH") || {
