@@ -108,7 +108,7 @@ def git_api(arguments: list[str], environment: dict[str, str]) -> int:
         for value in entries:
             entry = mapping(value)
             if entry["sha"] is None:
-                git(environment, "update-index", "--index-info", content=f"0 {'0' * 40}\t{text(entry['path'])}\n".encode())
+                git(environment, "update-index", "-z", "--index-info", content=f"0 {'0' * 40}\t{text(entry['path'])}\0".encode())
             else:
                 git(environment, "update-index", "--add", "--cacheinfo", text(entry["mode"]), text(entry["sha"]), text(entry["path"]))
         response = {"sha": git(environment, "write-tree")}
@@ -145,6 +145,9 @@ def main() -> int:
     level = logging.DEBUG if environment.get("BENCHMARK_GH_DEBUG") == "1" else logging.INFO
     logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
     arguments = sys.argv[1:]
+    if commands := environment.get("BENCHMARK_GH_COMMANDS"):
+        with Path(commands).open("a") as stream:
+            stream.write(json.dumps(arguments) + "\n")
     logging.info("Handling a synthetic GitHub request")
     if arguments[:1] == ["api"] and any("/pulls/" in item for item in arguments):
         sys.stdout.write(Path(environment["BENCHMARK_GH_METADATA"]).read_text())
