@@ -84,6 +84,9 @@ def benchmark_repository(tmp_path: Path) -> tuple[Path, Path, Path, str, dict[st
     git(checkout, environment, "init", "-b", "main")
     (checkout / "pkg").mkdir()
     (checkout / "pkg/component.py").write_text("value = 1\n")
+    adapter = checkout / "pkg/hypothesis_helm/integrations/benchmark_publication.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text("publisher = 1\n")
     (checkout / "docs/benchmarking").mkdir(parents=True)
     (checkout / "README.md").write_text("# Project\n\nOriginal introduction.\n")
     (checkout / "studies").mkdir()
@@ -352,7 +355,9 @@ def recovery_bundle(
     repair.parent.mkdir()
     repair.write_text("# Publication-only repair\n")
     (checkout / "docs/benchmarking/refresh.md").write_text("# Current recovery guide\n")
-    git(checkout, environment, "add", ".github/pr-benchmarks.sh", "docs/benchmarking/refresh.md")
+    adapter_name = "pkg/hypothesis_helm/integrations/benchmark_publication.py"
+    (checkout / adapter_name).write_text("publisher = 2\n")
+    git(checkout, environment, "add", ".github/pr-benchmarks.sh", "docs/benchmarking/refresh.md", adapter_name)
     git(checkout, environment, "commit", "-m", "Repair publication")
     head = git(checkout, environment, "rev-parse", "HEAD")
     artifacts = tmp_path / "publication"
@@ -368,8 +373,19 @@ def recovery_bundle(
     (evidence / "frozen-source/pkg").mkdir(parents=True)
     component = checkout / "pkg/component.py"
     (evidence / "frozen-source/pkg/component.py").write_bytes(component.read_bytes())
+    original_adapter = subprocess.run(
+        ["git", "show", f"{measured}:{adapter_name}"], cwd=checkout, env=environment, check=True, capture_output=True, timeout=30
+    ).stdout
+    frozen_adapter = evidence / "frozen-source" / adapter_name
+    frozen_adapter.parent.mkdir(parents=True)
+    frozen_adapter.write_bytes(original_adapter)
     (evidence / "measured-source-hashes.json").write_text(
-        json.dumps({"pkg/component.py": hashlib.sha256(component.read_bytes()).hexdigest()})
+        json.dumps(
+            {
+                "pkg/component.py": hashlib.sha256(component.read_bytes()).hexdigest(),
+                adapter_name: hashlib.sha256(original_adapter).hexdigest(),
+            }
+        )
     )
     (evidence / "sha256.json").write_text(
         json.dumps({"studies/report.md": hashlib.sha256((artifacts / "studies/report.md").read_bytes()).hexdigest()})
@@ -379,7 +395,7 @@ def recovery_bundle(
             {
                 "verified_benchmark_artifacts": 1,
                 "verified_cached_measurements": 1,
-                "measured_source_files_unchanged": 1,
+                "measured_source_files_unchanged": 2,
                 "editorially_updated_readmes": {},
                 "superseded_profile_artifacts": ["studies/obsolete.svg"],
             }
@@ -471,6 +487,7 @@ def test_retained_publication_keeps_original_source_and_limits_writes(
     assert (checkout / "docs/benchmarking/refresh.md").read_text() == "# Current recovery guide\n"
     assert (checkout / "studies/report.md").read_text() == "Verified measurements.\n"
     assert (checkout / "pkg/component.py").read_text() == "value = 1\n"
+    assert (checkout / "pkg/hypothesis_helm/integrations/benchmark_publication.py").read_text() == "publisher = 2\n"
     assert not (checkout / "studies/obsolete.svg").exists()
     assert not (checkout / "studies/private.json").exists()
 
@@ -517,7 +534,9 @@ def test_recovery_rejects_wrong_run_identity_before_writes(
     assert git(checkout, environment, "status", "--porcelain") == ""
 
 
-@pytest.mark.parametrize("path", ["pkg/component.py", "poetry.lock", ".github/workflows/stage-measure.yml"])
+@pytest.mark.parametrize(
+    "path", ["pkg/component.py", "pkg/hypothesis_helm/integrations/other.py", "poetry.lock", ".github/workflows/stage-measure.yml"]
+)
 def test_recovery_rejects_changes_to_measured_inputs(
     recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
     path: str,
@@ -545,7 +564,9 @@ def test_recovery_rejects_changes_to_measured_inputs(
     assert git(checkout, environment, "status", "--porcelain") == ""
 
 
-@pytest.mark.parametrize("fault", ["checksum", "snapshot", "symlink", "escape", "duplicate", "overlap", "zero", "boolean", "directory"])
+@pytest.mark.parametrize(
+    "fault", ["checksum", "snapshot", "publisher-snapshot", "symlink", "escape", "duplicate", "overlap", "zero", "boolean", "directory"]
+)
 def test_recovery_rejects_incomplete_evidence_before_writes(
     recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
     fault: str,
@@ -567,6 +588,8 @@ def test_recovery_rejects_incomplete_evidence_before_writes(
         (artifacts / "studies/report.md").write_text("Changed after verification.\n")
     elif fault == "snapshot":
         (evidence / "frozen-source/pkg/component.py").write_text("value = 2\n")
+    elif fault == "publisher-snapshot":
+        (evidence / "frozen-source/pkg/hypothesis_helm/integrations/benchmark_publication.py").write_text("changed snapshot\n")
     elif fault == "symlink":
         (artifacts / "studies/link.md").symlink_to(checkout / "README.md")
     elif fault == "escape":
@@ -622,3 +645,47 @@ def test_recovery_workflow_reuses_authenticated_outputs_after_source_checks() ->
     assert "recover_benchmarks.py restore" in publisher["run"]
     assert "pr-benchmarks.sh commit" in publisher["run"]
     assert "always()" in steps[-1]["if"]
+
+
+def test_batched_utf8_publication_preserves_binary_modes_and_deletions(
+    benchmark_repository: tuple[Path, Path, Path, str, dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Reconstruct an identical final Git tree across bounded text batches and a binary upload.
+
+    Args:
+        benchmark_repository (tuple[Path, Path, Path, str, dict[str, str]]): Synthetic independent Git object stores.
+        monkeypatch (pytest.MonkeyPatch): Select explicit provider and deterministic pacing.
+
+    Returns:
+        None: Multiple tree batches retain exact bytes, executable modes and deletions with one binary POST.
+    """
+    from unittest.mock import Mock
+
+    from hypothesis_helm.integrations import benchmark_publication as publisher
+
+    checkout, _, remote, parent, environment = benchmark_repository
+    content = ("q" * 250 + "\u03bb\r\n").encode()
+    for index in range(5):
+        (checkout / f"studies/text-{index}.md").write_bytes(content)
+    (checkout / "studies/text-0.md").chmod(0o755)
+    (checkout / "studies/pixels.png").write_bytes(bytes(range(256)))
+    (checkout / "studies/obsolete.svg").unlink()
+    git(checkout, environment, "add", "studies")
+    git(checkout, environment, "commit", "-m", "Synthetic mixed publication")
+    draft = git(checkout, environment, "rev-parse", "HEAD")
+    monkeypatch.setattr(publisher, "env", environment)
+    monkeypatch.setattr(publisher, "MAX_TREE_BYTES", 1024)
+    pause = Mock()
+    monkeypatch.setattr(publisher, "_pause", pause)
+    # Merge hooks can export a foreign repository context; the selected package snapshot owns child Git reads.
+    monkeypatch.setenv("GIT_DIR", str(remote / "missing-hook-context"))
+    result = publisher.publish(checkout, "example/example", "feature", parent, draft)
+    assert git(remote, environment, "rev-parse", "refs/heads/feature") == result
+    assert git(remote, environment, "rev-parse", f"{result}^{{tree}}") == git(checkout, environment, "rev-parse", f"{draft}^{{tree}}")
+    assert git(remote, environment, "ls-tree", result, "studies/text-0.md").startswith("100755 ")
+    calls = [json.loads(line) for line in Path(environment["BENCHMARK_GH_CALLS"]).read_text().splitlines()]
+    assert sum(call["route"] == "blobs" for call in calls) == 1
+    assert sum(call["route"] == "trees" for call in calls) >= 2
+    assert all(call.args == (1.0,) for call in pause.call_args_list)

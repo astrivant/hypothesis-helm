@@ -73,7 +73,8 @@ def test_reference_credential_is_scoped_to_child_reference_requests(
     """
     snapshot = {"GH_TOKEN": "synthetic-bot", "PATH": "/synthetic/bin", "BENCHMARK_PUBLISH_TOKEN": "synthetic-publisher"}
     monkeypatch.setattr(publication, "env", snapshot)
-    runner = Mock(return_value=subprocess.CompletedProcess([], 0, b'{"sha":"value"}', b""))
+    monkeypatch.setattr(publication, "_pause", Mock())
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, b'HTTP/2.0 200 OK\r\n\r\n{"sha":"value"}', b""))
     monkeypatch.setattr(publication.subprocess, "run", runner)
     with caplog.at_level(logging.DEBUG, logger=publication.__name__):
         publication._request("example/charts", "commits", {"message": "generated"}, method="POST")
@@ -110,3 +111,93 @@ def test_reference_recovery_uses_the_selected_publisher(monkeypatch: pytest.Monk
         call("example/charts", "refs/heads/main", {"sha": generated, "force": False}, method="PATCH", token="synthetic-publisher"),
         call("example/charts", "ref/heads/main", token="synthetic-publisher"),
     ]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 422])
+def test_permanent_api_failure_is_redacted_and_stops_once(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    """
+    Preserve useful HTTP diagnostics while excluding arbitrary provider payloads and tokens.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Replace only the provider process and pacing boundary.
+        caplog (pytest.LogCaptureFixture): Capture operational diagnostics.
+        status (int): Permanent provider error status.
+
+    Returns:
+        None: One request fails with a bounded category and zero response-body disclosure.
+    """
+    body = json.dumps({"message": "synthetic-private-response", "token": "synthetic-private-token"}).encode()
+    output = f"HTTP/2.0 {status} Error\r\nX-RateLimit-Remaining: 20\r\n\r\n".encode() + body
+    runner = Mock(return_value=subprocess.CompletedProcess([], 1, output, b"synthetic-private-stderr"))
+    monkeypatch.setattr(publication.subprocess, "run", runner)
+    monkeypatch.setattr(publication, "_pause", Mock())
+    with caplog.at_level(logging.DEBUG, logger=publication.__name__), pytest.raises(PublicationError) as error:
+        publication._request("example/charts", "blobs", {"content": "synthetic-private-request"}, method="POST")
+    assert f"HTTP {status}" in str(error.value)
+    assert "remaining=20" in str(error.value)
+    assert runner.call_count == 1
+    assert "synthetic-private" not in str(error.value) + caplog.text
+
+
+@pytest.mark.parametrize(("status", "headers", "expected_delay"), [(429, "Retry-After: 2\r\n", 2.0), (503, "", 2.0)])
+def test_content_addressed_requests_use_bounded_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: str,
+    expected_delay: float,
+) -> None:
+    """
+    Retry rejected or transient data-object requests with deterministic pacing.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Replace provider responses and observed waits.
+        status (int): Initial transient response.
+        headers (str): Explicit retry metadata.
+        expected_delay (float): Required bounded delay.
+
+    Returns:
+        None: The second response succeeds after one backoff and each write is paced.
+    """
+    failed = f"HTTP/2.0 {status} Error\r\n{headers}\r\n".encode() + b'{"message":"synthetic failure"}'
+    success = b'HTTP/2.0 201 Created\r\n\r\n{"sha":"value"}'
+    runner = Mock(side_effect=[subprocess.CompletedProcess([], 1, failed, b""), subprocess.CompletedProcess([], 0, success, b"")])
+    pause = Mock()
+    monkeypatch.setattr(publication.subprocess, "run", runner)
+    monkeypatch.setattr(publication, "_pause", pause)
+    assert publication._request("example/charts", "trees", {"tree": []}, method="POST") == {"sha": "value"}
+    assert runner.call_count == 2
+    assert pause.call_args_list == [call(1.0), call(expected_delay), call(1.0)]
+
+
+def test_rate_limit_wait_budget_and_attempt_limit() -> None:
+    """
+    Respect primary reset deadlines and stop when a wait exceeds the finite budget.
+
+    Returns:
+        None: Header-directed waits and exponential secondary delays retain explicit stopping conditions.
+    """
+    response = publication.ApiResponse(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "2000"}, {"message": "rate limit"})
+    assert publication._retry_delay(response, 0, 1000.0) is None
+    secondary = publication.ApiResponse(403, {}, {"message": "secondary rate limit"})
+    assert publication._retry_delay(secondary, 0, 1000.0) == 60.0
+    assert publication._retry_delay(secondary, 1, 1000.0) == 120.0
+    assert publication._retry_delay(secondary, 2, 1000.0) is None
+
+
+def test_header_parser_retains_final_response_without_payload_logging() -> None:
+    """
+    Accept native header styles and preserve the final response after a redirect envelope.
+
+    Returns:
+        None: Parsed metadata and body remain distinct from diagnostics.
+    """
+    response = publication._response(b'HTTP/1.1 302 Redirect\r\n\r\nHTTP/2.0 200 OK\nX-RateLimit-Remaining: 5\n\n{"sha":"value"}')
+    assert response.status == 200
+    assert response.headers == {"x-ratelimit-remaining": "5"}
+    assert response.body == {"sha": "value"}
+    with pytest.raises(PublicationError, match="invalid HTTP status"):
+        publication._response(b"HTTP/2.0 999 Invalid\n\n{}")
