@@ -13,11 +13,11 @@ This fixed fixture contains 60 injected faults. The planner varies interaction s
 | Strength | Inputs tested / planned | Faults found / total | Missed faults | Seconds | Status |
 | ---: | ---: | ---: | ---: | ---: | --- |
 | 1 | 9 / 9 | 23 / 60 | 37 | 0.37 | passed |
-| 2 | 37 / 37 | 40 / 60 | 20 | 1.18 | passed |
-| 3 | 93 / 93 | 54 / 60 | 6 | 3.27 | passed |
-| 4 | 163 / 163 | 59 / 60 | 1 | 5.32 | passed |
-| 5 | 219 / 219 | 60 / 60 | 0 | 7.42 | passed |
-| 6 | 247 / 247 | 60 / 60 | 0 | 8.67 | passed |
+| 2 | 37 / 37 | 40 / 60 | 20 | 1.41 | passed |
+| 3 | 93 / 93 | 54 / 60 | 6 | 3.63 | passed |
+| 4 | 163 / 163 | 59 / 60 | 1 | 5.96 | passed |
+| 5 | 219 / 219 | 60 / 60 | 0 | 8.16 | passed |
+| 6 | 247 / 247 | 60 / 60 | 0 | 9.25 | passed |
 
 ![Known faults found](bug-discovery.png)
 
