@@ -679,6 +679,8 @@ def test_batched_utf8_publication_preserves_binary_modes_and_deletions(
     monkeypatch.setattr(publisher, "MAX_TREE_BYTES", 1024)
     pause = Mock()
     monkeypatch.setattr(publisher, "_pause", pause)
+    # Merge hooks can export a foreign repository context; the selected package snapshot owns child Git reads.
+    monkeypatch.setenv("GIT_DIR", str(remote / "missing-hook-context"))
     result = publisher.publish(checkout, "example/example", "feature", parent, draft)
     assert git(remote, environment, "rev-parse", "refs/heads/feature") == result
     assert git(remote, environment, "rev-parse", f"{result}^{{tree}}") == git(checkout, environment, "rev-parse", f"{draft}^{{tree}}")

@@ -65,7 +65,7 @@ def _git(checkout: Path, *arguments: str) -> bytes:
         subprocess.CalledProcessError: Git rejects the selected input.
         subprocess.TimeoutExpired: Local Git exceeds its bounded deadline.
     """
-    return subprocess.run(["git", "-C", str(checkout), *arguments], check=True, capture_output=True, timeout=30).stdout
+    return subprocess.run(["git", "-C", str(checkout), *arguments], env=env, check=True, capture_output=True, timeout=30).stdout
 
 
 def _field(value: object, name: str) -> object:
