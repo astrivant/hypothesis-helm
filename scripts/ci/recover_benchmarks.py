@@ -24,6 +24,7 @@ ALLOWED_CHANGES = frozenset(
     {
         ".github/pr-benchmarks.sh",
         ".github/CODEOWNERS",
+        ".pre-commit-config.yaml",
         ".github/workflows/ci.yml",
         ".github/workflows/stage-benchmark-recovery.yml",
         "scripts/ci/recover_benchmarks.py",

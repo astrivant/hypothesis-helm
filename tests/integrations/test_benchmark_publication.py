@@ -607,7 +607,10 @@ def test_recovery_workflow_reuses_authenticated_outputs_after_source_checks() ->
     assert "inputs.publish-benchmark-run == ''" in ci["jobs"]["measure-stage"]["if"]
     assert "inputs.refresh || inputs.bitnami-scan || inputs.prometheus-scan" in recovery["with"]["conflicting-operation"]
     stage = yaml.safe_load((project / ".github/workflows/stage-benchmark-recovery.yml").read_text())
+    assert "runner." not in str(stage["jobs"]["recover"].get("env", {}))
     steps = stage["jobs"]["recover"]["steps"]
+    assert "$RUNNER_TEMP" in steps[0]["run"]
+    assert "$GITHUB_ENV" in steps[0]["run"]
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["ref"] == "${{ inputs.source-sha }}"
     downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
