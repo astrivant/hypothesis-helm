@@ -12,10 +12,10 @@ Each stage uses a smaller nested random subset of the same input prefix, fresh c
 
 | Stage | Inputs checked / assigned | Helm renders | Scalar coverage | Total variation | Maximum CDF error | Seconds |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1,024 / 1,024 | 72 | 100.00% | 0.00000 | 0.00000 | 7.20 |
-| 2 | 256 / 256 | 59 | 100.00% | 0.01562 | 0.00781 | 3.40 |
-| 3 | 64 / 64 | 29 | 100.00% | 0.09375 | 0.09375 | 1.44 |
-| 4 | 16 / 16 | 11 | 100.00% | 0.31250 | 0.31250 | 0.52 |
+| 1 | 1,024 / 1,024 | 72 | 100.00% | 0.00000 | 0.00000 | 7.34 |
+| 2 | 256 / 256 | 59 | 100.00% | 0.01562 | 0.00781 | 3.44 |
+| 3 | 64 / 64 | 29 | 100.00% | 0.09375 | 0.09375 | 1.45 |
+| 4 | 16 / 16 | 11 | 100.00% | 0.31250 | 0.31250 | 0.50 |
 | 5 | 4 / 4 | 3 | 50.00% | 0.50000 | 0.50000 | 0.15 |
 
 | Stage | Categorical topology coverage | Categorical total variation |

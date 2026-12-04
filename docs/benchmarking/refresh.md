@@ -5,6 +5,8 @@
 
 - [Recovering an interrupted refresh](#recovering-an-interrupted-refresh)
 - [Parallel refresh on GitHub Actions](#parallel-refresh-on-github-actions)
+- [Verified generated-output publication](#verified-generated-output-publication)
+- [Recovering completed GitHub measurements](#recovering-completed-github-measurements)
 <!-- toc:end -->
 
 [Full refresh command](README.md#reproduce-the-full-project-run) · [Benchmark results](<../../studies/README.md>)
@@ -19,7 +21,7 @@ for the individual operations, pins and caches. Go is required for a full refres
 
 Refresh workspaces and internal records live under `.cache/refresh/refresh-<epoch>/`.
 That includes logs, timestamps, process journals, verification results, source snapshots and checksum inventories.
-They are generated when needed and are not required in a fresh checkout.
+Fresh checkouts create these records on demand.
 
 The terminal shows each operation's stdout and stderr as it runs, prefixed with its name, such as `[checks]` or `[performance]`.
 The complete, unprefixed output is also saved in `logs/<operation>.log`. Repository scans forward chart diagnostics while keeping
@@ -38,7 +40,7 @@ Repository workers also use that workspace, under `repositories/`; they never wr
 Reusable chart definitions remain in the benchmarking package's `assets/fixture/`.
 Every fresh refresh runs Bitnami, then Prometheus, after the synthetic studies and diagrams finish.
 Both scans use `--filter --disable-codes HH2006 --jobs 6 --chart-timeout 5m --max-examples 10 --seed 0 --no-cache --shard none`.
-Charts run sequentially, with six path workers per chart; CI shard variables do not partition these scans.
+Charts run sequentially, with six path workers per chart; these scans own their scheduling independently of CI shard variables.
 Successful report verification updates both Markdown/PDF reports and the root README's counts and links.
 `HH2006` suppression hides opaque-object warnings while leaving their inputs testable and all other findings enabled.
 Saved runs retain their recorded policy when resumed.
@@ -65,9 +67,9 @@ hypothesis-helm-refresh --resume .cache/refresh/refresh-<epoch>/operations.json
 Completed operations are preserved. Failed and unstarted operations run again in dependency order, under the refresh lock.
 Each continuation writes a new `resumed-<timestamp>/operations.json` and logs. Bare `--resume` selects the latest continuation;
 when supplying a path explicitly, use **that continuation's** journal on the next attempt.
-Recovery verifies the frozen source hashes; it does not resume inside an individual benchmark. An unfinished study or profiling
+Recovery verifies the frozen source hashes and resumes at a study boundary. An unfinished study or profiling
 stage starts again with a fresh output directory. Its previous output is retained under the continuation's `prior-attempts/`;
-completed studies are not rerun or moved. Topology inventory rebuilding avoids duplicate chart jobs.
+completed studies retain their results and locations. Topology inventory rebuilding avoids duplicate chart jobs.
 Fix the cause of the failure before resuming. Starting a fresh refresh still refuses an unfinished workspace.
 
 If checks fail before initialization, resume uses the current checkout so your fixes take effect. Continuation journals live
@@ -88,9 +90,9 @@ artifacts replace source snapshots copied over SSH; matrices replace VM replicas
 aggregation and publication jobs replace operator collection. This repository no
 longer requires a GCP project, Terraform or Ansible to run benchmarks.
 
-Historical configuration and ignored state remain separate from this source
-cleanup. Removing the executor does not destroy resources created from an older
-checkout; any such fleet needs its original state and a separately reviewed teardown.
+Historical configuration, ignored state and previously provisioned resources remain
+under their original ownership. Retiring an older fleet requires its original state
+and a separately reviewed teardown.
 
 
 Open the [CI pipeline](https://github.com/astrivant/hypothesis-helm/actions/workflows/ci.yml), select **Run workflow**,
@@ -111,16 +113,14 @@ See [GitHub's matrix concurrency documentation](https://docs.github.com/en/actio
 
 Each study owns its output directory, status file and process journal. A failed study retains diagnostics without cancelling
 other studies. The final job requires every study to succeed, verifies the merged measurements, and publishes pages and plots
-under `studies/`, then commits final plots and summaries to the selected branch. The `refresh` option alone does not run new Bitnami or Prometheus scans; select their separate scan options to include them. Studies and the separate `refresh-resume-data` artifact
+under `studies/`, then commits final plots and summaries to the selected branch. The `refresh` option runs the studies; the separate Bitnami and Prometheus scan options admit new repository scans. Studies and the separate `refresh-resume-data` artifact
 are retained for 30 days.
 Select **benchmark-backend** in the manual workflow to run dependent studies with
 `reference`, `cpu-vector` or `gpu`. GPU studies use the configured `HH_GPU_RUNNER`;
-shared studies, merges and publication keep their CPU runners. Runner capacity
-must already be provisioned and authorized. The workflow does not provision it.
+shared studies, merges and publication keep their CPU runners. Provision and authorize runner capacity before dispatch.
 Native environments are cached separately by backend and install the matching
 locked dependencies. Every shard and merge uses the same backend settings.
-Individual measurements run serially, or with at most four local workers in the scaling study; more CI shards do not increase
-parallelism inside each runner. Preparation verification uses eight `ubuntu-latest` runners, with one pytest worker per
+Individual measurements run serially, or with at most four local workers in the scaling study; each runner retains this local parallelism when the CI shard count increases. Preparation verification uses eight `ubuntu-latest` runners, with one pytest worker per
 available CPU on each runner. Local preparation still runs the complete suite on one machine.
 The separate Bitnami and Prometheus scans each use 80 standard `ubuntu-latest` runners, with one path worker per available CPU
 when enough paths remain. Each runner tests a separate partition of every chart's values paths; aggregation requires all 80 shard reports.
@@ -164,3 +164,71 @@ It retains the chart sources and mutation inputs, before publication and reposit
 Publication updates `studies/sensitivity/`; raw sensitivity runs remain under `.cache/benchmarks/sensitivity/`.
 The standalone `hypothesis-helm-benchmark sensitivity` command also updates that study automatically after a successful run.
 Supplying `--output` keeps its results separate; refresh uses this option and publishes after verification.
+
+
+## Verified generated-output publication
+
+PR refreshes use the workflow's `GITHUB_TOKEN`. The packaged
+`hypothesis-helm-benchmark-publish` command uploads changed Git blobs, checks the
+reconstructed tree against the local generated draft, and asks the GitHub App to
+create its own commit. It requires a valid provider signature result before a
+forward-only branch update. Generated files retain their exact bytes and regular
+file modes; concurrent branch advances require a fresh generated-only merge.
+
+The workflow bot creates and signs commits for both destinations. The existing
+default-branch `BENCHMARK_PUBLISH_TOKEN` supplies only the protected reference
+update and its recovery read; its configured branch permissions remain in force.
+Signature and API failures stop publication;
+workflow artifacts preserve the completed measurements. A lost update acknowledgement
+is reconciled through a read before another write can be considered. Human signing
+keys remain outside the runner.
+
+```sh
+hypothesis-helm-benchmark-publish --help
+```
+
+The command writes its published object ID to stdout and INFO diagnostics to
+stderr. `--debug` adds bounded operation diagnostics while keeping credentials,
+file contents and API payloads out of logs. The integration uses the authenticated
+GitHub CLI and the [Git Database API](https://docs.github.com/en/rest/git/commits#create-a-commit).
+
+
+## Recovering completed GitHub measurements
+
+A completed refresh can retain verified measurements and plots while its final publication fails.
+Use publication recovery after fixing the publisher on the same branch. This operation reuses
+`benchmark-refresh` and `refresh-resume-data` from the completed workflow run and preserves its
+original measured source in `docs/benchmarking/benchmark-source.md`.
+
+From an authenticated checkout, select the source branch, completed run and open PR explicitly:
+
+```sh
+gh workflow run ci.yml --repo astrivant/hypothesis-helm \
+  --ref fix/pytest-9-security \
+  -f publish-benchmark-run=47135386714 -f pull-request=19
+```
+
+Leave `refresh`, `bitnami-scan` and `prometheus-scan` disabled. The ordinary source checks run first.
+The recovery stage then binds the completed run to the same repository and branch, verifies the
+original commit is an ancestor, and restricts intervening edits to the publication repair, its tests,
+the publisher adapter, this guide and root review assets. Changes to compiler or benchmark implementation, dependency locks or the original
+measurement workflow require a fresh measurement run.
+
+The pinned download action rejects archive digest mismatches. The recovery helper verifies frozen
+implementation hashes and generated-output checksums before copying the publication files. Explicitly
+superseded profiles are removed from that disposable checkout. The existing verified bot-commit and
+branch-update guards publish the result, then dispatch ordinary validation on the generated commit.
+A failed binding preserves the retained artifacts for diagnosis; use the run's existing retention window.
+
+
+The measured publisher snapshot remains checked against its retained digest. The repaired current
+publication adapter is tracked separately so publication repairs can reuse the completed scientific
+run. Every other frozen package file must match the current checkout.
+
+The publisher sends UTF-8 file contents in bounded tree batches and uses verified blob uploads for
+binary or large entries. It verifies the final combined tree, parent and bot signature before advancing
+the branch. Mutating calls are paced; rate-limit and transient data-object failures use bounded,
+header-aware backoff. Diagnostics report the HTTP status, operation and failure category while
+keeping tokens and response payloads out of logs. See GitHub's
+[tree request contract](https://docs.github.com/en/rest/git/trees#create-a-tree) and
+[API guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).

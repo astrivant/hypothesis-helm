@@ -16,6 +16,14 @@ repos:
         files: ^(pkg|scripts)/.*\.py$
   - repo: local
     hooks:
+      - id: actionlint
+        name: GitHub workflow syntax and expressions
+        entry: actionlint
+        language: golang
+        language_version: system
+        additional_dependencies: [github.com/rhysd/actionlint/cmd/actionlint@v1.7.12]
+        pass_filenames: false
+        always_run: true
       - id: ci-contracts
         name: Workflow, package and publication contracts
         entry: >-
@@ -24,6 +32,8 @@ repos:
           pkg/hypothesis_helm/tests/package/test_exports.py
           tests/integrations/test_backend_comparison_workflow.py
           tests/integrations/test_benchmark_publication.py
+          tests/integrations/test_publication_ref.py
+          pkg/hypothesis_helm/tests/integrations/test_pr_benchmarks.py
         language: system
         pass_filenames: false
         always_run: true

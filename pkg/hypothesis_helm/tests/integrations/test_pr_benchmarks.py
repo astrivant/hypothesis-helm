@@ -2,12 +2,13 @@
 Exercise manual benchmark validation and graph commits against isolated Git repositories.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 import pytest
 
@@ -30,7 +31,11 @@ def git(directory: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *arguments],
         cwd=directory,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        env={
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
         check=True,
         capture_output=True,
         text=True,
@@ -38,17 +43,20 @@ def git(directory: Path, *arguments: str) -> str:
 
 
 @pytest.fixture
-def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path, dict[str, str]]:
+def checkout(tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, dict[str, str]]:
     """
     Create a measured branch checkout and stub only GitHub's network calls.
 
     Args:
         tmp_path (Path): Isolated repository, remote, metadata and executable directory.
         request (pytest.FixtureRequest): Optional branch name, defaulting to an open PR's feature branch.
+        monkeypatch (pytest.MonkeyPatch): Simulate the source-index environment inherited by Git hooks.
 
     Returns:
         tuple[Path, Path, dict[str, str]]: Checkout, bare remote and script environment.
     """
+    # A hook-owned relative index belongs to its source checkout, while each synthetic repository owns its own index.
+    monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
     branch = str(getattr(request, "param", "feature"))
     work, remote, binary = (tmp_path / name for name in ("work", "remote.git", "bin"))
     for path in (work, remote, binary):
@@ -74,25 +82,23 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path
         "base": {"repo": {"full_name": "owner/project"}, "sha": "b" * 40, "ref": "main"},
     }
     (work / "pr.json").write_text(json.dumps(metadata))
-    executable = binary / "gh"
-    executable.write_text(
-        dedent(f"""
-            #!{sys.executable}
-            import json
-            import sys
-            from pathlib import Path
-            with Path('gh-calls.jsonl').open('a') as output:
-                output.write(json.dumps(sys.argv[1:]) + '\\n')
-            if sys.argv[1:3] == ['api', 'repos/owner/project/pulls/123']:
-                print(Path('pr.json').read_text())
-            """).lstrip()
-    )
-    executable.chmod(0o755)
+    # Share the real Git-object API fixture with the generated-tree publication tests.
+    (binary / "gh").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-gh")
+    (binary / "poetry").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-poetry")
     environment = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Fixture Author",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "Fixture Author",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "BENCHMARK_PUBLICATION_PYTHON": sys.executable,
+        "BENCHMARK_GH_METADATA": str(work / "pr.json"),
+        "BENCHMARK_GH_REMOTE": str(remote),
+        "BENCHMARK_GH_CALLS": str(work / "api-calls.jsonl"),
+        "BENCHMARK_GH_COMMANDS": str(work / "gh-calls.jsonl"),
         "GITHUB_REPOSITORY": "owner/project",
         "GITHUB_SHA": sha,
         "GITHUB_REF": f"refs/heads/{branch}",

@@ -1,0 +1,122 @@
+name: Recover benchmark publication
+
+on:
+  workflow_call:
+    inputs:
+      binary-cache:
+        type: boolean
+        default: true
+      source-sha:
+        type: string
+        required: true
+      run-id:
+        type: string
+        required: true
+      pull-request:
+        type: string
+        default: ''
+      conflicting-operation:
+        type: boolean
+        default: false
+    secrets:
+      BENCHMARK_PUBLISH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    name: Verify and recover publication
+    # Standard public-repository x64 Linux runner: four vCPUs and 16 GiB RAM; artifact verification uses no study workers.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: read
+      statuses: write
+      actions: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      publication: ${{ steps.commit.outputs.publication }}
+    env:
+      POETRY_VIRTUALENVS_IN_PROJECT: 'true'
+      HELM_VERSION: v4.3.0
+      HH_BINARY_CACHE: ${{ vars.HH_BINARY_CACHE != 'false' && (github.event_name != 'workflow_dispatch' || inputs.binary-cache) }}
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ inputs.pull-request }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      SOURCE_RUN_ID: ${{ inputs.run-id }}
+    steps:
+      - name: Resolve owned artifact paths
+        run: |
+          {
+              printf 'SOURCE_RECORD=%s/benchmark-source-run.json\n' "$RUNNER_TEMP"
+              printf 'PUBLICATION_FILES=%s/benchmark-publication\n' "$RUNNER_TEMP"
+              printf 'MEASUREMENT_EVIDENCE=%s/benchmark-evidence\n' "$RUNNER_TEMP"
+          } >>"$GITHUB_ENV"
+      - name: Validate exclusive recovery request
+        env:
+          CONFLICT: ${{ inputs.conflicting-operation }}
+        run: |
+          echo 'INFO Validating publication recovery inputs' >&2
+          test "$CONFLICT" = false
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-sha }}
+          fetch-depth: 0
+          lfs: true
+          token: ${{ inputs.pull-request == '' && secrets.BENCHMARK_PUBLISH_TOKEN || github.token }}
+      - uses: ./.github/actions/setup-project
+        with:
+          binary-cache: ${{ env.HH_BINARY_CACHE }}
+      - name: Validate the current publication target and original source
+        id: source
+        run: |
+          bash .github/pr-benchmarks.sh validate
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" >"$SOURCE_RECORD"
+          measured_sha=$(poetry run python scripts/ci/recover_benchmarks.py validate \
+              --record "$SOURCE_RECORD" --repository "$GITHUB_REPOSITORY" \
+              --branch "$GITHUB_REF_NAME" --head "$GITHUB_SHA" --run-id "$SOURCE_RUN_ID")
+          printf 'measured_sha=%s\n' "$measured_sha" >>"$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: benchmark-refresh
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run-id }}
+          path: ${{ env.PUBLICATION_FILES }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: refresh-resume-data
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run-id }}
+          path: ${{ env.MEASUREMENT_EVIDENCE }}
+          digest-mismatch: error
+      - name: Restore verified outputs and publish through the existing signed path
+        id: commit
+        env:
+          BENCHMARK_MEASURED_SHA: ${{ steps.source.outputs.measured_sha }}
+          BENCHMARK_PUBLISH_TOKEN: ${{ inputs.pull-request == '' && secrets.BENCHMARK_PUBLISH_TOKEN || '' }}
+        run: |
+          poetry run python scripts/ci/recover_benchmarks.py restore \
+              --record "$SOURCE_RECORD" --repository "$GITHUB_REPOSITORY" \
+              --branch "$GITHUB_REF_NAME" --head "$GITHUB_SHA" --run-id "$SOURCE_RUN_ID" \
+              --artifacts "$PUBLICATION_FILES" --evidence "$MEASUREMENT_EVIDENCE"
+          bash .github/pr-benchmarks.sh commit
+      - name: Record the recovered benchmark status
+        if: ${{ always() && inputs.pull-request != '' }}
+        env:
+          RECOVERY_OUTCOME: ${{ steps.commit.outcome }}
+          RESULT_SHA: ${{ steps.commit.outputs.sha || inputs.source-sha }}
+        run: |
+          state=failure
+          description='Benchmark publication recovery failed; inspect retained source and artifact bindings'
+          if [[ "$RECOVERY_OUTCOME" == success ]]; then
+              state=success
+              description='Verified retained measurements recovered with their original source provenance'
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$RESULT_SHA" \
+              -f state="$state" -f context='PR benchmark results' -f description="$description" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
