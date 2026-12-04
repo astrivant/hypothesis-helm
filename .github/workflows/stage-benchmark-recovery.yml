@@ -47,10 +47,14 @@ jobs:
       PR_NUMBER: ${{ inputs.pull-request }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       SOURCE_RUN_ID: ${{ inputs.run-id }}
-      SOURCE_RECORD: ${{ runner.temp }}/benchmark-source-run.json
-      PUBLICATION_FILES: ${{ runner.temp }}/benchmark-publication
-      MEASUREMENT_EVIDENCE: ${{ runner.temp }}/benchmark-evidence
     steps:
+      - name: Resolve owned artifact paths
+        run: |
+          {
+              printf 'SOURCE_RECORD=%s/benchmark-source-run.json\n' "$RUNNER_TEMP"
+              printf 'PUBLICATION_FILES=%s/benchmark-publication\n' "$RUNNER_TEMP"
+              printf 'MEASUREMENT_EVIDENCE=%s/benchmark-evidence\n' "$RUNNER_TEMP"
+          } >>"$GITHUB_ENV"
       - name: Validate exclusive recovery request
         env:
           CONFLICT: ${{ inputs.conflicting-operation }}
