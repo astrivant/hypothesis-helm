@@ -1,12 +1,38 @@
-#!/usr/bin/env bash
-# Resolve the publication command through the fixture's explicitly selected interpreter.
-# command::string arguments::string[] -> ret::exit_code
-set -euo pipefail
-if [[ "${1:-}" != run || "${2:-}" != hypothesis-helm-benchmark-publish ]]; then
-    printf '%s\n' 'ERROR Unexpected synthetic Poetry command' >&2
-    exit 2
-fi
-: "${BENCHMARK_PUBLICATION_PYTHON:?Fixture interpreter required}"
-printf '%s\n' 'INFO Resolving the synthetic project publication entrypoint' >&2
-shift 2
-exec "$BENCHMARK_PUBLICATION_PYTHON" -m hypothesis_helm.integrations.benchmark_publication "$@"
+#!/usr/bin/env python3
+"""
+Run the synthetic Poetry command with its project interpreter and deterministic waits.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from unittest.mock import patch
+
+
+def main() -> int:
+    """
+    Resolve the fixture's selected interpreter before importing the installed package.
+
+    Returns:
+        int: Publication status, or two for an unsupported synthetic command.
+    """
+    environment = dict(os.environ)
+    selected = environment["BENCHMARK_PUBLICATION_PYTHON"]
+    if sys.executable != selected:
+        os.execv(selected, [selected, __file__, *sys.argv[1:]])
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    if sys.argv[1:3] != ["run", "hypothesis-helm-benchmark-publish"]:
+        logging.error("Unexpected synthetic Poetry command")
+        return 2
+    from hypothesis_helm.integrations import benchmark_publication
+
+    sys.argv = [sys.argv[0], *sys.argv[3:]]
+    logging.info("Resolving the synthetic project publication entrypoint")
+    with patch.object(benchmark_publication, "_pause"):
+        return benchmark_publication.main()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

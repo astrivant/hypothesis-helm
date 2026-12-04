@@ -211,7 +211,7 @@ gh workflow run ci.yml --repo astrivant/hypothesis-helm \
 Leave `refresh`, `bitnami-scan` and `prometheus-scan` disabled. The ordinary source checks run first.
 The recovery stage then binds the completed run to the same repository and branch, verifies the
 original commit is an ancestor, and restricts intervening edits to the publication repair, its tests,
-this guide and root review assets. Changes to measured package implementation, dependency locks or the original
+the publisher adapter, this guide and root review assets. Changes to compiler or benchmark implementation, dependency locks or the original
 measurement workflow require a fresh measurement run.
 
 The pinned download action rejects archive digest mismatches. The recovery helper verifies frozen
@@ -219,3 +219,16 @@ implementation hashes and generated-output checksums before copying the publicat
 superseded profiles are removed from that disposable checkout. The existing verified bot-commit and
 branch-update guards publish the result, then dispatch ordinary validation on the generated commit.
 A failed binding preserves the retained artifacts for diagnosis; use the run's existing retention window.
+
+
+The measured publisher snapshot remains checked against its retained digest. The repaired current
+publication adapter is tracked separately so publication repairs can reuse the completed scientific
+run. Every other frozen package file must match the current checkout.
+
+The publisher sends UTF-8 file contents in bounded tree batches and uses verified blob uploads for
+binary or large entries. It verifies the final combined tree, parent and bot signature before advancing
+the branch. Mutating calls are paced; rate-limit and transient data-object failures use bounded,
+header-aware backoff. Diagnostics report the HTTP status, operation and failure category while
+keeping tokens and response payloads out of logs. See GitHub's
+[tree request contract](https://docs.github.com/en/rest/git/trees#create-a-tree) and
+[API guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).

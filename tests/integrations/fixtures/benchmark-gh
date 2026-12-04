@@ -107,7 +107,10 @@ def git_api(arguments: list[str], environment: dict[str, str]) -> int:
         assert isinstance(entries, list)
         for value in entries:
             entry = mapping(value)
-            if entry["sha"] is None:
+            if "content" in entry:
+                blob = git(environment, "hash-object", "-w", "--stdin", content=text(entry["content"]).encode())
+                git(environment, "update-index", "--add", "--cacheinfo", text(entry["mode"]), blob, text(entry["path"]))
+            elif entry["sha"] is None:
                 git(environment, "update-index", "-z", "--index-info", content=f"0 {'0' * 40}\t{text(entry['path'])}\0".encode())
             else:
                 git(environment, "update-index", "--add", "--cacheinfo", text(entry["mode"]), text(entry["sha"]), text(entry["path"]))
@@ -130,6 +133,7 @@ def git_api(arguments: list[str], environment: dict[str, str]) -> int:
         response = {"sha": commit, "tree": {"sha": git(environment, "rev-parse", f"{commit}^{{tree}}")}}
     else:
         raise ValueError("Unexpected synthetic Git route")
+    print("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n", end="")
     print(json.dumps(response))
     return 0
 

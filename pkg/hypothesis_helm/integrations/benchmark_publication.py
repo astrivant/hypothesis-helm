@@ -13,6 +13,8 @@ import json
 import logging
 import re
 import subprocess
+import time
+from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,6 +27,8 @@ __all__ = ("FileChange", "main", "publish")
 
 OBJECT_ID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 MAX_REQUEST_BYTES = 40 * 1024 * 1024
+MAX_TREE_BYTES = 8 * 1024 * 1024
+MAX_RETRY_WAIT = 120
 LOGGER = logging.getLogger(__name__)
 
 
@@ -102,6 +106,127 @@ def _oid(value: object) -> str:
     return value
 
 
+@frozen
+class ApiResponse:
+    """
+    Retain the provider metadata needed for bounded diagnostics and backoff.
+
+    Attributes:
+        status (int | None): Parsed HTTP status, or None after a transport failure.
+        headers (dict[str, str]): Lowercase response headers, kept in memory.
+        body (object): Decoded JSON response, kept out of diagnostics.
+    """
+
+    status: int | None
+    headers: dict[str, str]
+    body: object
+
+
+def _response(output: bytes) -> ApiResponse:
+    """
+    Separate included HTTP headers from a bounded GitHub response.
+
+    Args:
+        output (bytes): Native CLI stdout including response headers.
+
+    Returns:
+        ApiResponse: Final response metadata with an optional decoded body.
+
+    Raises:
+        PublicationError: The response exceeds the supported memory bound or has malformed headers.
+    """
+    if len(output) > MAX_REQUEST_BYTES:
+        raise PublicationError("GitHub response exceeds 40 MiB")
+    status = None
+    headers: dict[str, str] = {}
+    while output.startswith(b"HTTP/"):
+        separator = b"\r\n\r\n" if b"\r\n\r\n" in output else b"\n\n"
+        block, found, output = output.partition(separator)
+        if not found:
+            raise PublicationError("GitHub returned incomplete HTTP headers")
+        lines = block.decode("ascii").splitlines()
+        fields = lines[0].split()
+        if len(fields) < 2 or len(fields[1]) != 3 or not fields[1].isdigit():
+            raise PublicationError("GitHub returned an invalid HTTP status")
+        status = int(fields[1])
+        if not 100 <= status <= 599:
+            raise PublicationError("GitHub returned an invalid HTTP status")
+        headers = {}
+        for line in lines[1:]:
+            key, separator_text, value = line.partition(":")
+            if separator_text:
+                headers[key.strip().lower()] = value.strip()
+    try:
+        body: object = json.loads(output)
+    except (ValueError, UnicodeError):
+        body = None
+    return ApiResponse(status, headers, body)
+
+
+def _category(response: ApiResponse) -> str:
+    """
+    Classify provider failures without emitting response bodies or request fields.
+
+    Args:
+        response (ApiResponse): Parsed provider response.
+
+    Returns:
+        str: Bounded diagnostic category.
+    """
+    message = response.body.get("message") if isinstance(response.body, dict) else None
+    if response.status == HTTPStatus.TOO_MANY_REQUESTS or (
+        response.status == HTTPStatus.FORBIDDEN and isinstance(message, str) and "rate limit" in message.lower()
+    ):
+        return "rate-limit"
+    if response.status is None:
+        return "transport"
+    if response.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        return "authorization"
+    if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        return "provider"
+    return "request"
+
+
+def _pause(seconds: float) -> None:
+    """
+    Keep writes serial and allow signal-interruptible provider backoff.
+
+    Args:
+        seconds (float): Validated bounded wait in seconds.
+
+    Returns:
+        None: The caller continues after the requested interval.
+    """
+    time.sleep(seconds)
+
+
+def _retry_delay(response: ApiResponse, attempt: int, now: float) -> float | None:
+    """
+    Honor GitHub retry headers within a finite retry budget.
+
+    Args:
+        response (ApiResponse): Failed provider response.
+        attempt (int): Zero-based completed attempt.
+        now (float): Explicit UTC epoch used to interpret reset headers.
+
+    Returns:
+        float | None: Required wait, or None for a permanent or over-budget failure.
+    """
+    if attempt >= 2:
+        return None
+    category = _category(response)
+    if category == "rate-limit":
+        retry = response.headers.get("retry-after", "")
+        reset = response.headers.get("x-ratelimit-reset", "")
+        delay = float(retry) if retry.isdigit() and len(retry) <= 10 else 60.0 * 2**attempt
+        if response.headers.get("x-ratelimit-remaining") == "0" and reset.isdigit() and len(reset) <= 12:
+            delay = max(delay, float(reset) - now)
+        return max(1.0, delay) if delay <= MAX_RETRY_WAIT else None
+    if category == "provider":
+        return float(2 ** (attempt + 1))
+    return None
+
+
 def _request(
     repository: str, route: str, payload: dict[str, object] | None = None, *, method: str = "GET", token: str | None = None
 ) -> object:
@@ -122,7 +247,7 @@ def _request(
         PublicationError: The request fails, exceeds the request bound or returns invalid JSON.
         subprocess.TimeoutExpired: The provider operation exceeds 60 seconds.
     """
-    command = ["gh", "api", "--method", method, f"repos/{repository}/git/{route}"]
+    command = ["gh", "api", "--include", "--method", method, f"repos/{repository}/git/{route}"]
     body = None if payload is None else json.dumps(payload).encode()
     if body is not None:
         if len(body) > MAX_REQUEST_BYTES:
@@ -133,14 +258,30 @@ def _request(
     child_env.pop("BENCHMARK_PUBLISH_TOKEN", None)
     if token is not None:
         child_env["GH_TOKEN"] = token
-    result = subprocess.run(command, input=body, env=child_env, capture_output=True, timeout=60, check=False)
-    if result.returncode:
-        raise PublicationError(f"GitHub {method} operation failed (exit {result.returncode})")
-    try:
-        response: object = json.loads(result.stdout)
-    except (ValueError, UnicodeError) as error:
-        raise PublicationError("GitHub returned invalid JSON") from error
-    return response
+    # Data-object creation is content-addressed; reference writes retain their separate acknowledgement protocol.
+    retryable = method == "GET" or (method == "POST" and route in {"blobs", "trees"})
+    for attempt in range(3):
+        if method != "GET":
+            _pause(1.0)
+        result = subprocess.run(command, input=body, env=child_env, capture_output=True, timeout=60, check=False)
+        response = _response(result.stdout)
+        if result.returncode == 0:
+            if response.status is None or response.body is None:
+                raise PublicationError("GitHub returned an incomplete HTTP/JSON response")
+            return response.body
+        delay = _retry_delay(response, attempt, time.time()) if retryable else None
+        operation = route.split("/", 1)[0]
+        operation = operation if operation in {"blobs", "trees", "commits", "ref", "refs"} else "object"
+        if delay is None:
+            remaining = response.headers.get("x-ratelimit-remaining", "")
+            remaining = remaining if remaining.isdigit() and len(remaining) <= 10 else "unknown"
+            raise PublicationError(
+                f"GitHub {method} {operation} failed: HTTP {response.status or 'unavailable'}; "
+                f"category={_category(response)}; remaining={remaining}; exit={result.returncode}"
+            )
+        LOGGER.info("Retrying GitHub %s %s after %s: wait=%.0fs attempt=%s/3", method, operation, _category(response), delay, attempt + 1)
+        _pause(delay)
+    raise PublicationError("GitHub request exhausted its bounded attempt budget")
 
 
 def _changes(checkout: Path, parent: str, commit: str) -> tuple[FileChange, ...]:
@@ -213,20 +354,44 @@ def publish(checkout: Path, repository: str, branch: str, parent: str, commit: s
     if not selected:
         raise PublicationError("Generated draft contains no regular-file changes")
     entries: list[dict[str, object]] = []
-    for change in selected:
-        blob = None
+    encoded_bytes = 0
+    current_tree = parent_tree
+    batches = 0
+    LOGGER.info("Preparing %s generated file changes in bounded tree batches", len(selected))
+    for index, change in enumerate(selected, start=1):
+        entry: dict[str, object] = {"path": change.path, "mode": change.mode, "type": "blob", "sha": None}
         if change.content is not None:
-            response = _request(
-                repository, "blobs", {"content": base64.b64encode(change.content).decode("ascii"), "encoding": "base64"}, method="POST"
-            )
-            blob = _oid(_field(response, "sha"))
-            if blob != change.oid:
-                raise PublicationError("Uploaded blob differs from the generated bytes")
-        entries.append({"path": change.path, "mode": change.mode, "type": "blob", "sha": blob})
+            # UTF-8 content can enter the tree request directly; binary and large entries retain exact blob verification.
+            try:
+                content = change.content.decode("utf-8")
+            except UnicodeError:
+                content = None
+            candidate: dict[str, object] = {"path": change.path, "mode": change.mode, "type": "blob", "content": content}
+            if content is not None and len(json.dumps(candidate).encode()) <= MAX_TREE_BYTES:
+                entry = candidate
+            else:
+                response = _request(
+                    repository, "blobs", {"content": base64.b64encode(change.content).decode("ascii"), "encoding": "base64"}, method="POST"
+                )
+                blob = _oid(_field(response, "sha"))
+                if blob != change.oid:
+                    raise PublicationError("Uploaded blob differs from the generated bytes")
+                entry["sha"] = blob
+        size = len(json.dumps(entry).encode()) + 2
+        if entries and encoded_bytes + size > MAX_TREE_BYTES:
+            tree = _request(repository, "trees", {"base_tree": current_tree, "tree": entries}, method="POST")
+            current_tree = _oid(_field(tree, "sha"))
+            batches += 1
+            LOGGER.info("Uploaded tree batch %s; processed=%s/%s changes", batches, index - 1, len(selected))
+            entries, encoded_bytes = [], 0
+        entries.append(entry)
+        encoded_bytes += size
+    tree = _request(repository, "trees", {"base_tree": current_tree, "tree": entries}, method="POST")
+    batches += 1
     expected_tree = _oid(_git(checkout, "rev-parse", f"{commit}^{{tree}}").decode().strip())
-    tree = _request(repository, "trees", {"base_tree": parent_tree, "tree": entries}, method="POST")
     if _oid(_field(tree, "sha")) != expected_tree:
         raise PublicationError("Uploaded tree differs from the generated draft")
+    LOGGER.info("Verified complete generated tree after %s batches", batches)
 
     # Omitting human author/committer overrides lets the App own its verified commit.
     message = _git(checkout, "show", "-s", "--format=%B", commit).decode().rstrip("\n")
