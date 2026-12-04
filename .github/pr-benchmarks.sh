@@ -83,6 +83,7 @@ retain_artifacts() {
 commit_graphs() {
     local paths path attribute message graph_commit target_sha publication_sha attempt remote_head diff_status publication_status
     local publication_dir=''
+    local measured_sha=${BENCHMARK_MEASURED_SHA:-$GITHUB_SHA}
     local -a publication_paths
 
     validate_request publish
@@ -90,6 +91,8 @@ commit_graphs() {
         echo 'An exact source commit is required for benchmark publication.' >&2
         exit 1
     }
+    [[ "$measured_sha" =~ ^[0-9a-f]{40}$ ]]
+    git merge-base --is-ancestor "$measured_sha" "$GITHUB_SHA"
     [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
     git diff --cached --quiet || {
         echo 'Unexpected staged changes before graph publication' >&2
@@ -104,7 +107,7 @@ commit_graphs() {
     # Keep this fixed, single-heading page canonical before the generated-only commit starts CI.
     printf '%s\n' '# Benchmark source' '' '<!-- toc:start -->' '**Table of contents**' '' \
         '- [Benchmark source](#benchmark-source)' '<!-- toc:end -->' '' \
-        "Measurements in this refresh used source commit $GITHUB_SHA." >docs/benchmarking/benchmark-source.md
+        "Measurements in this refresh used source commit $measured_sha." >docs/benchmarking/benchmark-source.md
     paths=$(mktemp)
     # Explicit output roots and extensions keep code, caches and LFS datasets out of the commit.
     mapfile -d '' -t publication_paths < <(git ls-files -z --modified --deleted --others --exclude-standard -- README.md studies/ docs/benchmarking/)
@@ -170,7 +173,7 @@ commit_graphs() {
         git -C "$publication_dir" commit -m "$message"
         publication_sha=$(git -C "$publication_dir" rev-parse HEAD)
         validate_request publish
-        if publication_sha="$(hypothesis-helm-benchmark-publish --checkout "$publication_dir" \
+        if publication_sha="$(poetry run hypothesis-helm-benchmark-publish --checkout "$publication_dir" \
             --repository "$GITHUB_REPOSITORY" --branch "$BENCHMARK_BRANCH" \
             --parent "$target_sha" --commit "$publication_sha")"; then
             cleanup_publication

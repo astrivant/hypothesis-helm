@@ -4,9 +4,12 @@ Exercise benchmark publication against moving synthetic Git branches.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,8 +48,16 @@ def benchmark_repository(tmp_path: Path) -> tuple[Path, Path, Path, str, dict[st
     binary = tmp_path / "bin"
     binary.mkdir()
     (binary / "gh").symlink_to(project / "tests/integrations/fixtures/benchmark-gh")
+    (binary / "poetry").symlink_to(project / "tests/integrations/fixtures/benchmark-poetry")
+    (binary / "python3").symlink_to(sys.executable)
+    # Match a workflow shell whose PATH excludes the project environment's console scripts.
+    for command in ("bash", "git", "jq", "mktemp", "rm", "rmdir", "sleep"):
+        executable = shutil.which(command)
+        assert executable is not None, command
+        (binary / command).symlink_to(executable)
     environment = {
-        "PATH": f"{binary}:{os.environ['PATH']}",
+        "PATH": str(binary),
+        "BENCHMARK_PUBLICATION_PYTHON": sys.executable,
         "HOME": str(tmp_path),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -320,3 +331,291 @@ def test_lost_acknowledgement_reconciles_one_native_write(
     assert git(remote, environment, "show", "refs/heads/feature:studies/report.md") == "Measured report."
     calls = [json.loads(line) for line in Path(environment["BENCHMARK_GH_CALLS"]).read_text().splitlines()]
     assert sum(call["method"] == "PATCH" for call in calls) == 1
+
+
+@pytest.fixture
+def recovery_bundle(
+    benchmark_repository: tuple[Path, Path, Path, str, dict[str, str]], tmp_path: Path
+) -> tuple[Path, Path, Path, str, str, dict[str, str]]:
+    """
+    Retain a verified synthetic measurement followed by a publication-only source repair.
+
+    Args:
+        benchmark_repository (tuple[Path, Path, Path, str, dict[str, str]]): Independent synthetic Git owners.
+        tmp_path (Path): Disposable retained artifact root.
+
+    Returns:
+        tuple[Path, Path, Path, str, str, dict[str, str]]: Checkout, publication, evidence, measured SHA, publisher SHA and environment.
+    """
+    checkout, _, _, measured, environment = benchmark_repository
+    repair = checkout / ".github/pr-benchmarks.sh"
+    repair.parent.mkdir()
+    repair.write_text("# Publication-only repair\n")
+    (checkout / "docs/benchmarking/refresh.md").write_text("# Current recovery guide\n")
+    git(checkout, environment, "add", ".github/pr-benchmarks.sh", "docs/benchmarking/refresh.md")
+    git(checkout, environment, "commit", "-m", "Repair publication")
+    head = git(checkout, environment, "rev-parse", "HEAD")
+    artifacts = tmp_path / "publication"
+    evidence = tmp_path / "evidence"
+    (artifacts / "studies").mkdir(parents=True)
+    (artifacts / "README.md").write_text("# Verified introduction\n")
+    (artifacts / "docs/benchmarking").mkdir(parents=True)
+    (artifacts / "docs/benchmarking/refresh.md").write_text("# Earlier refresh guide\n")
+    (artifacts / "studies/report.md").write_text("Verified measurements.\n")
+    (artifacts / "studies/private.json").write_text('{"raw": true}\n')
+    (artifacts / "pkg").mkdir()
+    (artifacts / "pkg/component.py").write_text("unapproved = True\n")
+    (evidence / "frozen-source/pkg").mkdir(parents=True)
+    component = checkout / "pkg/component.py"
+    (evidence / "frozen-source/pkg/component.py").write_bytes(component.read_bytes())
+    (evidence / "measured-source-hashes.json").write_text(
+        json.dumps({"pkg/component.py": hashlib.sha256(component.read_bytes()).hexdigest()})
+    )
+    (evidence / "sha256.json").write_text(
+        json.dumps({"studies/report.md": hashlib.sha256((artifacts / "studies/report.md").read_bytes()).hexdigest()})
+    )
+    (evidence / "publication-verification.json").write_text(
+        json.dumps(
+            {
+                "verified_benchmark_artifacts": 1,
+                "verified_cached_measurements": 1,
+                "measured_source_files_unchanged": 1,
+                "editorially_updated_readmes": {},
+                "superseded_profile_artifacts": ["studies/obsolete.svg"],
+            }
+        )
+    )
+    (tmp_path / "run.json").write_text(
+        json.dumps(
+            {
+                "id": 321,
+                "event": "workflow_dispatch",
+                "path": ".github/workflows/ci.yml",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_branch": "feature",
+                "head_sha": measured,
+                "repository": {"full_name": "example/example", "other_provider_field": 1},
+                "head_repository": {"full_name": "example/example"},
+                "other_provider_field": "preserved externally",
+            }
+        )
+    )
+    return checkout, artifacts, evidence, measured, head, environment
+
+
+def recover(bundle: tuple[Path, Path, Path, str, str, dict[str, str]], operation: str = "restore") -> subprocess.CompletedProcess[str]:
+    """
+    Run the maintained recovery entrypoint with explicit isolated inputs.
+
+    Args:
+        bundle (tuple[Path, Path, Path, str, str, dict[str, str]]): Disposable source and retained artifacts.
+        operation (str): Validation or restoration operation.
+
+    Returns:
+        subprocess.CompletedProcess[str]: Diagnostic streams and exit status.
+    """
+    checkout, artifacts, evidence, _, head, environment = bundle
+    script = Path(__file__).resolve().parents[2] / "scripts/ci/recover_benchmarks.py"
+    return subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            operation,
+            "--checkout",
+            str(checkout),
+            "--record",
+            str(evidence.parent / "run.json"),
+            "--repository",
+            "example/example",
+            "--branch",
+            "feature",
+            "--head",
+            head,
+            "--run-id",
+            "321",
+            "--artifacts",
+            str(artifacts),
+            "--evidence",
+            str(evidence),
+        ],
+        cwd=checkout,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def test_retained_publication_keeps_original_source_and_limits_writes(
+    recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
+) -> None:
+    """
+    Recover generated outputs while retaining the original measurement identity.
+
+    Args:
+        recovery_bundle (tuple[Path, Path, Path, str, str, dict[str, str]]): Completed synthetic refresh and publication repair.
+
+    Returns:
+        None: Source validation is read-only; restoration affects the declared publication domain.
+    """
+    checkout, _, _, measured, _, environment = recovery_bundle
+    validated = recover(recovery_bundle, "validate")
+    assert validated.returncode == 0, validated.stderr
+    assert validated.stdout.strip() == measured
+    assert git(checkout, environment, "status", "--porcelain") == ""
+    restored = recover(recovery_bundle)
+    assert restored.returncode == 0, restored.stderr
+    assert (checkout / "README.md").read_text() == "# Verified introduction\n"
+    assert (checkout / "docs/benchmarking/refresh.md").read_text() == "# Current recovery guide\n"
+    assert (checkout / "studies/report.md").read_text() == "Verified measurements.\n"
+    assert (checkout / "pkg/component.py").read_text() == "value = 1\n"
+    assert not (checkout / "studies/obsolete.svg").exists()
+    assert not (checkout / "studies/private.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", True),
+        ("id", "321"),
+        ("id", 322),
+        ("status", "in_progress"),
+        ("conclusion", {}),
+        ("event", "pull_request"),
+        ("path", ".github/workflows/other.yml"),
+        ("head_branch", "another"),
+        ("head_sha", "invalid"),
+        ("repository", {"full_name": "different/project"}),
+        ("head_repository", {"full_name": "fork/project"}),
+    ],
+)
+def test_recovery_rejects_wrong_run_identity_before_writes(
+    recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
+    field: str,
+    value: object,
+) -> None:
+    """
+    Reject mismatched or malformed provider metadata before applying retained files.
+
+    Args:
+        recovery_bundle (tuple[Path, Path, Path, str, str, dict[str, str]]): Isolated recovery inputs.
+        field (str): Provider field to mutate.
+        value (object): Counterexample provider value.
+
+    Returns:
+        None: The source checkout remains clean after every rejected identity.
+    """
+    checkout, _, evidence, _, _, environment = recovery_bundle
+    record = evidence.parent / "run.json"
+    payload = json.loads(record.read_text())
+    payload[field] = value
+    record.write_text(json.dumps(payload))
+    result = recover(recovery_bundle)
+    assert result.returncode == 1
+    assert git(checkout, environment, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("path", ["pkg/component.py", "poetry.lock", ".github/workflows/stage-measure.yml"])
+def test_recovery_rejects_changes_to_measured_inputs(
+    recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
+    path: str,
+) -> None:
+    """
+    Require fresh measurement when the implementation, lock or original measurement workflow changes.
+
+    Args:
+        recovery_bundle (tuple[Path, Path, Path, str, str, dict[str, str]]): Isolated source history.
+        path (str): Measurement-affecting source path.
+
+    Returns:
+        None: Rejected source history receives zero restored files.
+    """
+    checkout, artifacts, evidence, measured, _, environment = recovery_bundle
+    target = checkout / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("Changed measured input.\n")
+    git(checkout, environment, "add", path)
+    git(checkout, environment, "commit", "-m", "Change measured input")
+    head = git(checkout, environment, "rev-parse", "HEAD")
+    result = recover((checkout, artifacts, evidence, measured, head, environment))
+    assert result.returncode == 1
+    assert "# Project" in (checkout / "README.md").read_text()
+    assert git(checkout, environment, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("fault", ["checksum", "snapshot", "symlink", "escape", "duplicate", "overlap", "zero", "boolean", "directory"])
+def test_recovery_rejects_incomplete_evidence_before_writes(
+    recovery_bundle: tuple[Path, Path, Path, str, str, dict[str, str]],
+    fault: str,
+) -> None:
+    """
+    Keep every generated destination unchanged when retained proof or paths fail validation.
+
+    Args:
+        recovery_bundle (tuple[Path, Path, Path, str, str, dict[str, str]]): Disposable source and artifact inventories.
+        fault (str): Retained evidence counterexample.
+
+    Returns:
+        None: Rejected evidence leaves the original publication and obsolete profile intact.
+    """
+    checkout, artifacts, evidence, _, _, environment = recovery_bundle
+    report_path = evidence / "publication-verification.json"
+    report = json.loads(report_path.read_text())
+    if fault == "checksum":
+        (artifacts / "studies/report.md").write_text("Changed after verification.\n")
+    elif fault == "snapshot":
+        (evidence / "frozen-source/pkg/component.py").write_text("value = 2\n")
+    elif fault == "symlink":
+        (artifacts / "studies/link.md").symlink_to(checkout / "README.md")
+    elif fault == "escape":
+        report["superseded_profile_artifacts"].append("studies/../../README.md")
+    elif fault == "duplicate":
+        report["superseded_profile_artifacts"] *= 2
+    elif fault == "overlap":
+        report["superseded_profile_artifacts"].append("README.md")
+    elif fault == "zero":
+        report["verified_cached_measurements"] = 0
+    elif fault == "boolean":
+        report["measured_source_files_unchanged"] = True
+    elif fault == "directory":
+        (checkout / "docs/benchmarking/occupied.md").mkdir()
+        (artifacts / "docs/benchmarking").mkdir(parents=True, exist_ok=True)
+        (artifacts / "docs/benchmarking/occupied.md").write_text("Generated file.\n")
+    report_path.write_text(json.dumps(report))
+    result = recover(recovery_bundle)
+    assert result.returncode == 1
+    assert (checkout / "studies/report.md").read_text() == "Original report.\n"
+    assert (checkout / "studies/obsolete.svg").is_file()
+    assert (checkout / "README.md").read_text().startswith("# Project")
+    assert git(checkout, environment, "diff", "--name-only") == ""
+
+
+def test_recovery_workflow_reuses_authenticated_outputs_after_source_checks() -> None:
+    """
+    Keep recovery inside CI while excluding concurrent measurement and retaining artifact verification.
+
+    Returns:
+        None: The recovery stage verifies its source, both artifact digests, and the publication result.
+    """
+    project = Path(__file__).resolve().parents[2]
+    ci = yaml.safe_load((project / ".github/workflows/ci.yml").read_text())
+    recovery = ci["jobs"]["benchmark-publication-recovery"]
+    assert recovery["needs"] == "verification"
+    assert "needs.verification.result == 'success'" in recovery["if"]
+    assert "inputs.publish-benchmark-run == ''" in ci["jobs"]["measure-stage"]["if"]
+    assert "inputs.refresh || inputs.bitnami-scan || inputs.prometheus-scan" in recovery["with"]["conflicting-operation"]
+    stage = yaml.safe_load((project / ".github/workflows/stage-benchmark-recovery.yml").read_text())
+    steps = stage["jobs"]["recover"]["steps"]
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ inputs.source-sha }}"
+    downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
+    assert {step["with"]["name"] for step in downloads} == {"benchmark-refresh", "refresh-resume-data"}
+    assert all(step["with"]["digest-mismatch"] == "error" for step in downloads)
+    assert all(step["with"]["run-id"] == "${{ inputs.run-id }}" for step in downloads)
+    publisher = next(step for step in steps if step.get("id") == "commit")
+    assert "BENCHMARK_MEASURED_SHA" in publisher["env"]
+    assert "recover_benchmarks.py restore" in publisher["run"]
+    assert "pr-benchmarks.sh commit" in publisher["run"]
+    assert "always()" in steps[-1]["if"]

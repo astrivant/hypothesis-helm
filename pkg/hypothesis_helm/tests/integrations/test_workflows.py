@@ -130,6 +130,7 @@ def test_workflow_references_and_dependencies() -> None:
         "stage-deploy.yml",
         "stage-backends.yml",
         "stage-backend-comparison.yml",
+        "stage-benchmark-recovery.yml",
     }
     workflow_dependencies: dict[str, set[str]] = {name: set() for name in documents}
     for filename, document in documents.items():
@@ -825,6 +826,7 @@ def test_stage_grouping_keeps_independent_work_parallel() -> None:
         "backend-stage",
         "verification",
         "measure-stage",
+        "benchmark-publication-recovery",
         "deploy-stage",
         "release-verification",
     }
@@ -847,6 +849,7 @@ def test_stage_grouping_keeps_independent_work_parallel() -> None:
     }
     for job_id in ("go", "checks", "python-tests", "sharded-chart", "smoke", "release-tools"):
         assert "needs" not in mapping(tests[job_id])
+    assert mapping(stages["benchmark-publication-recovery"])["needs"] == "verification"
     for stage in ("measure", "deploy"):
         assert mapping(stages[f"{stage}-stage"])["needs"] == "verification"
     measurement = mapping(stages["measure-stage"])

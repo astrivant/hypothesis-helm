@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Resolve the publication command through the fixture's explicitly selected interpreter.
+# command::string arguments::string[] -> ret::exit_code
+set -euo pipefail
+if [[ "${1:-}" != run || "${2:-}" != hypothesis-helm-benchmark-publish ]]; then
+    printf '%s\n' 'ERROR Unexpected synthetic Poetry command' >&2
+    exit 2
+fi
+: "${BENCHMARK_PUBLICATION_PYTHON:?Fixture interpreter required}"
+printf '%s\n' 'INFO Resolving the synthetic project publication entrypoint' >&2
+shift 2
+exec "$BENCHMARK_PUBLICATION_PYTHON" -m hypothesis_helm.integrations.benchmark_publication "$@"

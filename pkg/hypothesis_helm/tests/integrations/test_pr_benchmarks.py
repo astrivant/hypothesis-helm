@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,7 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest
     (work / "pr.json").write_text(json.dumps(metadata))
     # Share the real Git-object API fixture with the generated-tree publication tests.
     (binary / "gh").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-gh")
+    (binary / "poetry").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-poetry")
     environment = {
         **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
@@ -92,6 +94,7 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest
         "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
         "GIT_COMMITTER_NAME": "Fixture Author",
         "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "BENCHMARK_PUBLICATION_PYTHON": sys.executable,
         "BENCHMARK_GH_METADATA": str(work / "pr.json"),
         "BENCHMARK_GH_REMOTE": str(remote),
         "BENCHMARK_GH_CALLS": str(work / "api-calls.jsonl"),

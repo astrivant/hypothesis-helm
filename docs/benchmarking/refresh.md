@@ -6,6 +6,7 @@
 - [Recovering an interrupted refresh](#recovering-an-interrupted-refresh)
 - [Parallel refresh on GitHub Actions](#parallel-refresh-on-github-actions)
 - [Verified generated-output publication](#verified-generated-output-publication)
+- [Recovering completed GitHub measurements](#recovering-completed-github-measurements)
 <!-- toc:end -->
 
 [Full refresh command](README.md#reproduce-the-full-project-run) · [Benchmark results](<../../studies/README.md>)
@@ -190,3 +191,31 @@ The command writes its published object ID to stdout and INFO diagnostics to
 stderr. `--debug` adds bounded operation diagnostics while keeping credentials,
 file contents and API payloads out of logs. The integration uses the authenticated
 GitHub CLI and the [Git Database API](https://docs.github.com/en/rest/git/commits#create-a-commit).
+
+
+## Recovering completed GitHub measurements
+
+A completed refresh can retain verified measurements and plots while its final publication fails.
+Use publication recovery after fixing the publisher on the same branch. This operation reuses
+`benchmark-refresh` and `refresh-resume-data` from the completed workflow run and preserves its
+original measured source in `docs/benchmarking/benchmark-source.md`.
+
+From an authenticated checkout, select the source branch, completed run and open PR explicitly:
+
+```sh
+gh workflow run ci.yml --repo astrivant/hypothesis-helm \
+  --ref fix/pytest-9-security \
+  -f publish-benchmark-run=47135386714 -f pull-request=19
+```
+
+Leave `refresh`, `bitnami-scan` and `prometheus-scan` disabled. The ordinary source checks run first.
+The recovery stage then binds the completed run to the same repository and branch, verifies the
+original commit is an ancestor, and restricts intervening edits to the publication repair, its tests,
+this guide and root review assets. Changes to measured package implementation, dependency locks or the original
+measurement workflow require a fresh measurement run.
+
+The pinned download action rejects archive digest mismatches. The recovery helper verifies frozen
+implementation hashes and generated-output checksums before copying the publication files. Explicitly
+superseded profiles are removed from that disposable checkout. The existing verified bot-commit and
+branch-update guards publish the result, then dispatch ordinary validation on the generated commit.
+A failed binding preserves the retained artifacts for diagnosis; use the run's existing retention window.
