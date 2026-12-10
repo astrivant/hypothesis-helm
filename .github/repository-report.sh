@@ -4,7 +4,7 @@ repository="${1:?repository name}"
 case "$repository" in
     bitnami)
         title=Bitnami
-        shards=80
+        shards=20
         ;;
     prometheus)
         title=Prometheus
