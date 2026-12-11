@@ -45,7 +45,8 @@ def test_repository_publication_keeps_raw_data_local(tmp_path: Path, status: int
     (project / "README.md").write_text(initial_readme)
     (project / "docs").mkdir()
     (project / "docs/README.md").write_text(f"[Scan](reports/{repository}.md) [PDF](reports/{repository}.pdf)\n")
-    evidence = project / f".cache/{repository}-shards/{repository}-aggregation-1-of-80/aggregation.json"
+    shards = 20 if repository == "bitnami" else 80
+    evidence = project / f".cache/{repository}-shards/{repository}-aggregation-1-of-{shards}/aggregation.json"
     evidence.parent.mkdir(parents=True)
     evidence.write_text("{}")
     evidence.with_name("report.json").write_text("Raw diagnostics must not be aggregated")
@@ -56,7 +57,7 @@ def test_repository_publication_keeps_raw_data_local(tmp_path: Path, status: int
         json.dumps(
             {
                 "charts": [{"attempts": 1234}, {"attempts": 5678}],
-                "settings": {"filter": True, "jobs": 4, "shards": 80, "chart_timeout_seconds": 300},
+                "settings": {"filter": True, "jobs": 4, "shards": shards, "chart_timeout_seconds": 300},
                 "source": {"kind": "git", "url": "https://github.com/bitnami/charts.git", "revision": revision},
             }
         )
@@ -127,7 +128,7 @@ def test_repository_publication_keeps_raw_data_local(tmp_path: Path, status: int
     result = subprocess.run(["bash", script, repository], cwd=project, env=environment, capture_output=True, text=True, timeout=20)
     assert result.returncode == (2 if status == 2 else 0), result.stderr
     arguments = (project / "aggregate-args.txt").read_text().splitlines()
-    assert arguments[arguments.index("--shards") + 1] == "80"
+    assert arguments[arguments.index("--shards") + 1] == str(shards)
     assert arguments[arguments.index("aggregate") + 1 : arguments.index("--shards")] == [str(evidence.relative_to(project))]
     if status == 2:
         assert git(project, "rev-parse", "HEAD") == original
@@ -138,7 +139,7 @@ def test_repository_publication_keeps_raw_data_local(tmp_path: Path, status: int
         summary = git(project, "show", "HEAD:README.md")
         title = "Bitnami" if repository == "bitnami" else "Prometheus Community"
         assert f"**2 {title} charts**" in summary and "**6,912 test attempts**" in summary
-        assert "**80 shards**" in summary and "**4 path workers per shard**" in summary and "**5-minute budget" in summary
+        assert f"**{shards} shards**" in summary and "**4 path workers per shard**" in summary and "**5-minute budget" in summary
         assert f"https://github.com/bitnami/charts/commit/{revision}" in summary
         assert f"docs/reports/{repository}/report.md" in summary and f"docs/reports/{repository}/report.pdf" in summary
         assert "Keep this introduction." in summary and "Keep this ending." in summary
