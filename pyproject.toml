@@ -54,7 +54,8 @@ include = [
 
 [tool.poetry.dependencies]
 python = ">=3.13,<4.0"
-hypothesis = "^6.131"
+# hypothesis-jsonschema 0.23.2 needs the private many helper removed in Hypothesis 6.172.
+hypothesis = ">=6.131,<6.172"
 hypothesis-jsonschema = "^0.23"
 jsonschema = "^4.23"
 "ruamel.yaml" = "^0.18"
