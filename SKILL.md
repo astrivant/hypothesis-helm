@@ -5,6 +5,13 @@ description: Guide for maintaining Hypothesis Helm's compiler, test generation, 
 
 # Hypothesis Helm
 
+<!-- toc:start -->
+**Table of contents**
+
+- [Find the right guide](#find-the-right-guide)
+- [Work and verify](#work-and-verify)
+<!-- toc:end -->
+
 Hypothesis Helm property-tests Helm charts with generated values and produces
 reproducible failures. Start with the [README](README.md) and
 [documentation index](docs/README.md); use the relevant guide rather than
