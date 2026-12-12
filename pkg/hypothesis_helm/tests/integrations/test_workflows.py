@@ -641,7 +641,7 @@ def test_sharded_study_verifiers_use_poetry_environment() -> None:
         assert not any(line.lstrip().startswith("python ") for line in verification.splitlines())
 
 
-@pytest.mark.parametrize(("repository", "shards"), [("bitnami", 80), ("prometheus", 80)])
+@pytest.mark.parametrize(("repository", "shards"), [("bitnami", 20), ("prometheus", 80)])
 def test_repository_scan_is_manual_with_matching_shards(repository: str, shards: int) -> None:
     """
     Allow manually requested branch scans without starting them on ordinary pushes or PR events.
@@ -665,12 +665,23 @@ def test_repository_scan_is_manual_with_matching_shards(repository: str, shards:
     settings = mapping(action["with"])
     capacity = next(step for step in steps if step.get("id") == "capacity")
     assert 'echo "jobs=$(nproc)" >>"$GITHUB_OUTPUT"' == capacity["run"]
-    assert settings["jobs"] == "${{ steps.capacity.outputs.jobs }}" and settings["filter"] == "true"
+    assert settings["jobs"] == "${{ steps.capacity.outputs.jobs }}"
     assert settings["shard"] == f"${{{{ matrix.shard }}}}/{shards}"
     directory = "bitnami-charts" if repository == "bitnami" else "prometheus-community-helm-charts"
     assert settings["chart"] == f"third_party/{directory}"
     if repository == "bitnami":
+        assert scan["timeout-minutes"] == 24
         assert settings["max-depth"] == "2"
+        assert settings["execution-backend"] == "reference"
+        assert "filter" not in settings and "expand-failures" not in settings
+        assert settings["filter-topology"] == settings["filter-random"] == "2"
+        assert settings["max-examples"] == "3"
+        assert settings["chart-timeout"] == "45s" and settings["scan-timeout"] == "12m"
+        report_script = (ROOT / ".github/repository-report.sh").read_text()
+        assert "title=Bitnami\n        shards=20" in report_script
+        assert "!inputs.cpu-only" in str(mapping(jobs["gpu"])["if"])
+    else:
+        assert settings["filter"] == "true"
     assert settings["run-id"] == f"{repository}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"
     evidence = next(step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@"))
     assert evidence["if"] == "${{ always() && steps.scan.outputs.report-dir != '' }}"
@@ -834,7 +845,13 @@ def test_stage_grouping_keeps_independent_work_parallel() -> None:
         job = mapping(stages[f"{stage}-stage"])
         assert "needs" not in job and "if" not in job
         assert job["uses"] == f"./.github/workflows/stage-{stage}.yml"
-    assert stages["backend-stage"] == {"name": "Compiled backends", "uses": "./.github/workflows/stage-backends.yml"}
+    backends = mapping(stages["backend-stage"])
+    assert set(backends) == {"name", "uses", "with"}
+    assert backends["name"] == "Compiled backends"
+    assert backends["uses"] == "./.github/workflows/stage-backends.yml"
+    assert mapping(backends["with"])["cpu-only"] == (
+        "${{ github.event_name == 'workflow_dispatch' && inputs.bitnami-scan && inputs.benchmark-backend != 'gpu' }}"
+    )
     tests = mapping(documents["stage-test.yml"]["jobs"])
     assert set(tests) == {
         "go",

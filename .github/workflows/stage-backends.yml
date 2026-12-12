@@ -1,7 +1,12 @@
 name: Compiled backend verification
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      cpu-only:
+        description: Skip GPU verification for a CPU-only manual Bitnami run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,7 +45,7 @@ jobs:
     name: gpu / NVIDIA T4 differential tests
     # Explicitly approved ephemeral Linux x64 runner: 4 vCPU, 28 GiB RAM, 16 GiB T4.
     # Forks retain CPU verification; only repository-owned revisions consume paid GPU capacity.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.cpu-only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ vars.HH_GPU_RUNNER }}
     timeout-minutes: 15
     steps:

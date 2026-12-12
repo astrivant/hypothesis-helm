@@ -122,8 +122,15 @@ Native environments are cached separately by backend and install the matching
 locked dependencies. Every shard and merge uses the same backend settings.
 Individual measurements run serially, or with at most four local workers in the scaling study; each runner retains this local parallelism when the CI shard count increases. Preparation verification uses eight `ubuntu-latest` runners, with one pytest worker per
 available CPU on each runner. Local preparation still runs the complete suite on one machine.
-The separate Bitnami and Prometheus scans each use 80 standard `ubuntu-latest` runners, with one path worker per available CPU
-when enough paths remain. Each runner tests a separate partition of every chart's values paths; aggregation requires all 80 shard reports.
+The quick Bitnami demo uses 20 standard `ubuntu-latest` CPU runners with the
+reference backend; Prometheus remains on 80. Bitnami enables topology and seeded
+random filtering at level 2, caps per-property examples at three, and does not
+expand failed groups. Per-chart testing is capped at 45 seconds and each scan
+shard has a 12-minute scan budget (dependency preparation is separate). The
+inventory is the public upstream chart tree; reported checks are samples, not
+exhaustive coverage. Unsupported dependencies and timed-out or untested cases
+are not passes. No Kubernetes cluster or hosted GPU is needed for the demo.
+Each runner owns a separate values partition; publication requires all shard receipts.
 Each scan commits its Markdown, PDF, report figures and linked audit attachments under `docs/reports/bitnami/` or `docs/reports/prometheus/`
 to the branch selected with `--ref`, even without `refresh=true`. Raw scan data remains in Actions artifacts.
 Scans on the default branch require the same `BENCHMARK_PUBLISH_TOKEN` as refresh; this is checked before starting the scan.
@@ -133,7 +140,7 @@ When combined with refresh, report publication waits for the refresh commit. Bit
 Publication uses ordinary fast-forward pushes and starts CI on the resulting report commit.
 Standard Linux runners provide 4 CPUs and 16 GB RAM for public repositories, where their execution is free.
 See [GitHub's standard runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories).
-With all 80 shards active, each scan has 320 CPUs. Both scans together request 160 runners; GitHub's organization-wide concurrency limit
+With all shards active, Bitnami uses 80 vCPUs and Prometheus 320. Both scans together request 100 runners; GitHub's organization-wide concurrency limit
 can queue some shards alongside other CI jobs. GitHub Team defaults to 60 simultaneous standard-runner jobs.
 See [GitHub's concurrency limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners).
 Helm downloads, Python environments and native-build caches distinguish x64 from ARM64.
