@@ -761,6 +761,10 @@ out only the selected `vX.Y.Z-standalone-strict` directory. The cache defaults t
 `schemas`; override it with `--schema-cache-dir PATH`. A file
 lock serializes checkout updates, and immutable snapshots let threads and shards
 validate against the same schema content even while another run updates the checkout.
+Git cache and comparison operations clear inherited repository selectors before
+using their explicit checkout paths. SSH transport, credential configuration and
+global trust settings remain available to those child commands. This also allows
+schema checks to run through Git hooks while preserving the calling checkout.
 Online runs refresh the schema checkout. To use only previously downloaded schemas:
 
 ```bash

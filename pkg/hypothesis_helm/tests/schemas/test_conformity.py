@@ -329,3 +329,61 @@ def test_memory_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(ValueError, match="free bytes"):
         conformity.memory_snapshot(snapshot)
     assert not (tmp_path / "full" / snapshot.parent.name).exists()
+
+
+def test_sparse_cache_preserves_hook_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Keep schema preparation inside its cache when invoked through a Git hook.
+
+    Args:
+        tmp_path (Path): Isolated calling repository and schema source.
+        monkeypatch (pytest.MonkeyPatch): Supply inherited Git routing and config inputs.
+
+    Returns:
+        None: Cache preparation preserves the calling repository's HEAD, index and configuration.
+    """
+    parent = tmp_path / "parent"
+    upstream = tmp_path / "upstream"
+    for repository in (parent, upstream):
+        repository.mkdir()
+        conformity.git(repository, "init", "-b", "master")
+        (repository / "content").write_text("baseline")
+        if repository == upstream:
+            folder = repository / "v1.35.0-standalone-strict"
+            folder.mkdir()
+            (folder / "configmap-v1.json").write_text('{"type":"object"}')
+        conformity.git(repository, "add", ".")
+        conformity.git(
+            repository,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        )
+    before = {name: (parent / ".git" / name).read_bytes() for name in ("HEAD", "index", "config")}
+    inherited = {
+        "GIT_DIR": str(parent / ".git"),
+        "GIT_WORK_TREE": str(parent),
+        "GIT_INDEX_FILE": str(parent / ".git/index"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.bare",
+        "GIT_CONFIG_VALUE_0": "true",
+    }
+    monkeypatch.setattr(conformity, "REPOSITORY", str(upstream))
+    # Restore the package snapshot after the hook-scoped process settings disappear.
+    try:
+        with monkeypatch.context() as hook:
+            for key, value in inherited.items():
+                hook.setenv(key, value)
+            refresh_env()
+            configuration = json.loads(conformity.prepare(tmp_path / "cache", "1.35.0"))
+            assert Path(configuration["schemas"]).is_dir()
+            assert (tmp_path / "cache/repository/.git").is_dir()
+    finally:
+        refresh_env()
+    assert {name: (parent / ".git" / name).read_bytes() for name in before} == before
