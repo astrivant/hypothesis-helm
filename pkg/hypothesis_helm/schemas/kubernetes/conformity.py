@@ -20,6 +20,7 @@ from jsonschema.protocols import Validator
 
 from hypothesis_helm.charts.values import yamlio
 from hypothesis_helm.environment import env
+from hypothesis_helm.execution.runtime.git import repository_environment
 from hypothesis_helm.execution.runtime.processes import Processes
 from hypothesis_helm.rules import ignored
 from hypothesis_helm.schemas.configuration.policy import check_schema
@@ -45,7 +46,9 @@ def git(directory: Path, *arguments: str) -> str:
     Returns:
         str: Git standard output.
     """
-    result = Processes().run(["git", "-C", str(directory), *arguments], capture_output=True, text=True, timeout=180)
+    result = Processes().run(
+        ["git", "-C", str(directory), *arguments], env=repository_environment(env), capture_output=True, text=True, timeout=180
+    )
     if result.returncode:
         raise ValueError(f"schema cache git command failed: {result.stderr.strip()}")
     return result.stdout.strip()

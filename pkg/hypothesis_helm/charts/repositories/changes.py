@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from hypothesis_helm.environment import env
+from hypothesis_helm.execution.runtime.git import repository_environment
 from hypothesis_helm.execution.runtime.processes import Processes
 
 __all__ = ("MINIMAL_TRAILER", "chart_changed", "comparison", "git", "optional_git")
@@ -27,7 +28,7 @@ def git(root: Path, *arguments: str) -> str:
     Returns:
         str: Standard output, or a ValueError for unavailable repository information.
     """
-    result = Processes().run(["git", "-C", str(root), *arguments], capture_output=True, timeout=10)
+    result = Processes().run(["git", "-C", str(root), *arguments], env=repository_environment(env), capture_output=True, timeout=10)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Git comparison unavailable")
     return result.stdout
