@@ -21,7 +21,7 @@ on:
         options: [reference, cpu-vector, gpu]
         default: reference
       bitnami-scan:
-        description: Scan Bitnami charts at BITNAMI_REMOTE_REF (default HEAD) and commit reports to the selected branch
+        description: Run the filtered 20-shard CPU Bitnami demo and commit reports to the selected branch
         type: boolean
         default: false
       prometheus-scan:
@@ -53,6 +53,8 @@ jobs:
   backend-stage:
     name: Compiled backends
     uses: ./.github/workflows/stage-backends.yml
+    with:
+      cpu-only: ${{ github.event_name == 'workflow_dispatch' && inputs.bitnami-scan && inputs.benchmark-backend != 'gpu' }}
 
   # Independent stages start together; grouping must not serialize expensive suites.
   test-stage:
